@@ -136,11 +136,15 @@ class FlushWorker(threading.Thread):
         """
         self._flushing = True
         try:
-            deadline = None if timeout is None else time.time() + timeout
+            deadline = None if timeout is None else time.monotonic() + timeout
             while not self._clean or not self.pipe.empty():
-                if deadline is not None and time.time() >= deadline:
-                    return False
-                time.sleep(self.check_interval)
+                sleep_for = self.check_interval
+                if deadline is not None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return False
+                    sleep_for = min(sleep_for, remaining)
+                time.sleep(sleep_for)
             return True
         finally:
             self._flushing = False

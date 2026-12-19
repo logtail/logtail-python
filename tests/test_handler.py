@@ -71,6 +71,34 @@ class TestLogtailHandler(unittest.TestCase):
 
         mock_print.assert_called_once_with('Gave up waiting for Better Stack uploads after 3s, logs are still buffered')
 
+    def test_flush_respects_timeout_after_a_wall_clock_change(self):
+        # Use the public handler with a real worker and leave a record queued
+        # while the worker is unable to run. Simulate the passage of time rather
+        # than depending on thread scheduling or changing the system clock.
+        for clock_adjustment in (0, -10):
+            with self.subTest(clock_adjustment=clock_adjustment):
+                with patch.object(FlushWorker, 'start'), patch.object(FlushWorker, 'is_alive', return_value=True):
+                    handler = LogtailHandler(source_token=self.source_token, check_interval=4, flush_timeout=5)
+                    handler.handle(logging.LogRecord(__name__, logging.INFO, __file__, 1, 'queued', (), None))
+                    elapsed = 0
+
+                    def wall_clock():
+                        return 100 + elapsed + (clock_adjustment if elapsed else 0)
+
+                    def sleep(seconds):
+                        nonlocal elapsed
+                        elapsed += seconds
+
+                    with patch('logtail.flusher.time') as clock, patch('logtail.handler.print', create=True) as report:
+                        clock.time.side_effect = wall_clock
+                        clock.monotonic.side_effect = lambda: elapsed
+                        clock.sleep.side_effect = sleep
+                        handler.flush()
+
+                    self.assertEqual(elapsed, 5)
+                    self.assertEqual(handler.pipe.qsize(), 1)
+                    report.assert_called_once()
+
     @patch('logtail.handler.FlushWorker')
     def test_handler_creates_pipe_from_args(self, MockWorker):
         buffer_capacity = 9

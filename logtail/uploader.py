@@ -1,10 +1,14 @@
 # coding: utf-8
 from __future__ import print_function, unicode_literals
 import os
+import re
 from typing import Any, Union
 import msgpack
 import requests
 import requests.utils
+
+# Python strings can hold these, e.g. in the name of a file that isn't valid UTF-8, but UTF-8 can't.
+LONE_SURROGATES = re.compile('[\ud800-\udfff]')
 
 class Fake500(object):
     def __init__(self, exception: Exception) -> None:
@@ -29,7 +33,7 @@ class Uploader(object):
         self.session = self._new_session()
 
     def __call__(self, frame: list[dict[str, Any]]) -> Union[requests.Response, Fake500]:
-        data = msgpack.packb(frame, use_bin_type=True)
+        data = _encode(frame)
         try:
             return self.session.post(self.host, data=data, headers=self.headers, timeout=self.timeout)
         except requests.RequestException as e:
@@ -46,3 +50,24 @@ class Uploader(object):
         session.proxies = self.proxies
         session.verify = self.verify
         return session
+
+
+def _encode(frame: list[Any]) -> bytes:
+    try:
+        return msgpack.packb(frame, use_bin_type=True)
+    except (OverflowError, UnicodeEncodeError):
+        # One such value fails the whole batch, and the exception would end the flush worker.
+        return msgpack.packb(_encodable(frame), use_bin_type=True)
+
+
+def _encodable(value: Any) -> Any:
+    """Return a copy of ``value`` with the strings and integers msgpack can't encode replaced."""
+    if isinstance(value, str):
+        return LONE_SURROGATES.sub('\ufffd', value)
+    if isinstance(value, int) and not -2**63 <= value < 2**64:
+        return str(value)
+    if isinstance(value, dict):
+        return {_encodable(key): _encodable(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_encodable(item) for item in value]
+    return value

@@ -35,6 +35,23 @@ class TestUploader(unittest.TestCase):
 
         self.assertTrue(post.called)
 
+    def test_a_value_msgpack_cannot_encode_does_not_lose_the_batch(self):
+        cases = {
+            # What os.listdir() returns for a file named b'caf\xe9.txt'
+            'lone surrogate': ({'message': 'found caf\udce9.txt'}, {'message': 'found caf\ufffd.txt'}),
+            'lone surrogate in a key': ({'a': [{'\udce9': 1}]}, {'a': [{'\ufffd': 1}]}),
+            'integer above 64 bits': ({'id': 2**64}, {'id': '18446744073709551616'}),
+            'integer below 64 bits': ({'id': -2**63 - 1}, {'id': '-9223372036854775809'}),
+        }
+        for name, (record, expected) in cases.items():
+            with self.subTest(name), patch('logtail.uploader.requests.Session.post') as post:
+                before, after = {'message': 'caf\xe9 \U0001f600', 'id': 2**64 - 1}, {'ok': True, 'id': -2**63}
+
+                Uploader(self.source_token, self.host, self.timeout)([before, record, after])
+
+                sent = msgpack.unpackb(post.call_args.kwargs['data'], raw=False)
+                self.assertEqual(sent, [before, expected, after])
+
     @patch('logtail.uploader.requests.utils.get_environ_proxies', return_value={'https': 'http://proxy.internal:3128'})
     def test_resolves_proxy_settings_once_instead_of_on_every_request(self, get_environ_proxies):
         u = Uploader(self.source_token, self.host, self.timeout)
